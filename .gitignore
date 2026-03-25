@@ -1,0 +1,25 @@
+# Build outputs
+build/
+cmake-build-*/
+
+# Clangd / tool caches
+.cache/
+
+# Compiled shaders
+shaders/compiled/
+
+# Export packaging
+export/
+
+# IDE files
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS junk
+Thumbs.db
+.DS_Store
+
+# Debug artifacts
+build_errors.txt

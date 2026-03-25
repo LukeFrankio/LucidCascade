@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "lucid_cascade_init"
+compatibility_minimum = "4.6"
+reloadable = true
+
+[libraries]
+
+windows.debug.x86_64 = "res://liblucidcascade.windows.template_debug.double.x86_64.dll"
+windows.release.x86_64 = "res://liblucidcascade.windows.template_release.double.x86_64.dll"
