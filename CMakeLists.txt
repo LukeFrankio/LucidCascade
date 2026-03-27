@@ -96,9 +96,11 @@ if(SLANGC)
                     -target spirv
                     -o ${SPV_OUTPUT}
                     -emit-spirv-directly
-                    -O2
+                    -O0
+                    -stage compute
+                    -profile sm_6_5
                     -I ${SHADER_SRC_DIR}/shared
-                    -matrix-layout-row-major
+                    -matrix-layout-column-major
                 DEPENDS ${SHADER_SRC} ${SLANG_SHARED}
                 COMMENT "Compiling Slang → SPIR-V: ${SHADER_NAME}"
                 VERBATIM
@@ -133,8 +135,10 @@ target_include_directories(lucid_cascade PRIVATE
 
 ## Static-link GCC/MinGW runtime so deploying the DLL doesn't require
 ## libgcc_s_seh-1.dll, libstdc++-6.dll, libwinpthread-1.dll next to it.
+## NOTE: do NOT use bare `-static` — it conflicts with DLL symbol resolution
+## when the DLL's code paths reference symbols that overlap with the host process.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND WIN32)
-    target_link_options(lucid_cascade PRIVATE -static-libgcc -static-libstdc++ -static)
+    target_link_options(lucid_cascade PRIVATE -static-libgcc -static-libstdc++)
     message(STATUS "GCC runtime: statically linked (no external DLL deps)")
 endif()
 

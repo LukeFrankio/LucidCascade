@@ -45,7 +45,9 @@
 #include "rc_effect.h"
 #include "voxel_scene.h"
 
+#include <godot_cpp/classes/compositor.hpp>
 #include <godot_cpp/classes/node.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/variant/vector3i.hpp>
 
 #include <deque>
@@ -184,6 +186,20 @@ public:
     bool get_bitmask_acceleration() const;
 
     /**
+     * @brief Get the RadianceCascadeEffect resource for external injection
+     *
+     * ✨ PURE FUNCTION ✨ — returns reference to existing effect
+     *
+     * exposes the internal CompositorEffect so GDScript can inject it into
+     * a Compositor resource directly. this is the preferred injection path
+     * because GDScript-side Compositor manipulation integrates more reliably
+     * with Godot's scene tree and rendering pipeline than C++ side injection.
+     *
+     * @return Ref<RadianceCascadeEffect> the compositor effect (may be null if not yet created)
+     */
+    Ref<RadianceCascadeEffect> get_effect() const;
+
+    /**
      * @brief Discover the gdblocks World node in the scene tree
      *
      * ⚠️ IMPURE FUNCTION (traverses scene tree, connects signals)
@@ -260,6 +276,12 @@ private:
     /// the CompositorEffect that dispatches GPU compute
     Ref<RadianceCascadeEffect> effect;
 
+    /// the Compositor resource holding our effect
+    Ref<Compositor> compositor;
+
+    /// the WorldEnvironment node we injected into
+    WorldEnvironment *world_env_node = nullptr;
+
     /// CPU/GPU voxel data manager
     Ref<VoxelScene> voxel_scene;
 
@@ -316,6 +338,18 @@ private:
      * exported properties with the effect's internal state.
      */
     void apply_settings_to_effect();
+
+    /**
+     * @brief Inject the CompositorEffect into the scene's Compositor
+     *
+     * ⚠️ IMPURE FUNCTION (creates Compositor, modifies WorldEnvironment)
+     *
+     * finds the WorldEnvironment node, gets or creates a Compositor on it,
+     * and adds the effect to the compositor's effects array.
+     *
+     * @return true if the effect was successfully injected
+     */
+    bool inject_effect_into_compositor();
 
     /**
      * @brief Recursively search for a node of a given class name

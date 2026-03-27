@@ -77,7 +77,7 @@ RWTexture2D<float4> color_buffer;
  * @note early-out for pixels outside the framebuffer prevents OOB writes
  */
 [numthreads(8, 8, 1)]
-void computeMain(uint3 dispatch_id : SV_DispatchThreadID)
+void main(uint3 dispatch_id : SV_DispatchThreadID)
 {
     /// the pixel coordinate we're processing
     int2 pixel = int2(dispatch_id.xy);

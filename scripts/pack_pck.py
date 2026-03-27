@@ -145,6 +145,16 @@ def main() -> None:
         sys.exit(1)
     files["res://mods/LucidCascade/mod_runtime.gd"] = runtime_path.read_bytes()
 
+    # SPIR-V shaders -> res://shaders/compiled/*.spv  (GPU compute shaders)
+    shaders_dir = mod_dir / "shaders" / "compiled"
+    if shaders_dir.exists():
+        for spv_file in sorted(shaders_dir.glob("*.spv")):
+            pck_path = f"res://shaders/compiled/{spv_file.name}"
+            files[pck_path] = spv_file.read_bytes()
+            print(f"  + shader: {pck_path} ({len(files[pck_path])} bytes)")
+    else:
+        print("WARNING: shaders/compiled/ not found — no SPIR-V shaders packed", file=sys.stderr)
+
     output = mod_dir / "export" / "LucidCascade" / "LucidCascade.pck"
     output.parent.mkdir(parents=True, exist_ok=True)
     pack_pck(files, output)

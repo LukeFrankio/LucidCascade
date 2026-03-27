@@ -204,6 +204,10 @@ bool RadianceCascadeManager::get_bitmask_acceleration() const {
     return bitmask_acceleration;
 }
 
+Ref<RadianceCascadeEffect> RadianceCascadeManager::get_effect() const {
+    return effect;
+}
+
 // ─── ClassDB Binding ────────────────────────────────────────────────────────
 
 /**
@@ -221,6 +225,9 @@ bool RadianceCascadeManager::get_bitmask_acceleration() const {
 void RadianceCascadeManager::_bind_methods() {
     // --- discover_world callable from GDScript ---
     ClassDB::bind_method(D_METHOD("discover_world"), &RadianceCascadeManager::discover_world);
+
+    // --- get_effect exposes the CompositorEffect for GDScript-side injection ---
+    ClassDB::bind_method(D_METHOD("get_effect"), &RadianceCascadeManager::get_effect);
 
     // === Core Settings ===
 
@@ -455,6 +462,14 @@ void RadianceCascadeManager::discover_world() {
         "[LucidCascade] World discovered: ", world_node->get_class(),
         " (", world_node->get_name(), ")",
         " — chunk signals connected.");
+
+    // NOTE: Compositor injection is now handled by GDScript (mod_main.gd)
+    // for more reliable integration with Godot's rendering pipeline.
+    // The C++ inject_effect_into_compositor() is kept for reference but
+    // not called automatically.
+    UtilityFunctions::print(
+        "[LucidCascade] World discovery complete. "
+        "GDScript should now call inject_into_compositor().");
 }
 
 // ─── Chunk Signal Handlers ──────────────────────────────────────────────────
@@ -513,6 +528,87 @@ void RadianceCascadeManager::apply_settings_to_effect() {
     effect->set_cascade_count(cascade_count);
     effect->set_gi_intensity(gi_intensity);
     effect->set_debug_view(static_cast<int>(debug_view));
+    effect->set_render_scale(probe_density);  // reuse probe_density as render scale
+    effect->set_angular_base(c0_angular_resolution);
+    effect->set_sector_casting(sector_casting);
+    effect->set_bitmask_acceleration(bitmask_acceleration);
+    effect->set_temporal_frames(temporal_frames);
+}
+
+// ─── Effect Injection ───────────────────────────────────────────────────────
+
+/**
+ * @brief Inject the CompositorEffect into the scene's Compositor
+ *
+ * ⚠️ IMPURE FUNCTION (modifies scene graph, creates resources)
+ *
+ * finds the WorldEnvironment node in the scene tree. if it has a Compositor,
+ * adds our effect to it. if it doesn't have one, creates a new Compositor and
+ * sets it. this is the critical step that makes Godot call _render_callback().
+ *
+ * @return true if injection succeeded
+ */
+bool RadianceCascadeManager::inject_effect_into_compositor() {
+    if (!effect.is_valid()) {
+        UtilityFunctions::printerr("[LucidCascade] inject: no effect to inject");
+        return false;
+    }
+
+    // find the WorldEnvironment node
+    Node *root = Object::cast_to<Node>(get_tree()->get_root());
+    Node *we_node = find_node_by_class(root, "WorldEnvironment");
+
+    if (!we_node) {
+        UtilityFunctions::printerr("[LucidCascade] inject: WorldEnvironment not found in scene tree");
+        return false;
+    }
+
+    world_env_node = Object::cast_to<WorldEnvironment>(we_node);
+    if (!world_env_node) {
+        UtilityFunctions::printerr("[LucidCascade] inject: node is not a WorldEnvironment");
+        return false;
+    }
+
+    UtilityFunctions::print(
+        "[LucidCascade] inject: found WorldEnvironment: ", world_env_node->get_name(),
+        " path: ", world_env_node->get_path(),
+        " in tree: ", world_env_node->is_inside_tree(),
+        " env valid: ", world_env_node->get_environment().is_valid());
+
+    // get or create the Compositor on the WorldEnvironment
+    compositor = world_env_node->get_compositor();
+    if (compositor.is_null()) {
+        compositor.instantiate();
+        UtilityFunctions::print("[LucidCascade] inject: created new Compositor on WorldEnvironment");
+    }
+
+    // check if effect is already in the compositor
+    TypedArray<CompositorEffect> effects = compositor->get_compositor_effects();
+    for (int i = 0; i < effects.size(); i++) {
+        Ref<CompositorEffect> existing = effects[i];
+        if (existing == effect) {
+            UtilityFunctions::print("[LucidCascade] inject: effect already in compositor");
+            world_env_node->set_compositor(compositor);
+            return true;
+        }
+    }
+
+    // add effect to the array
+    effects.push_back(effect);
+    compositor->set_compositor_effects(effects);
+
+    // assign compositor to WorldEnvironment
+    world_env_node->set_compositor(compositor);
+
+    UtilityFunctions::print(
+        "[LucidCascade] inject: CompositorEffect injected into WorldEnvironment. "
+        "Total effects: ", effects.size(),
+        " | effect enabled: ", effect->get_enabled(),
+        " | callback type: ", static_cast<int>(effect->get_effect_callback_type()),
+        " | color access: ", effect->get_access_resolved_color(),
+        " | depth access: ", effect->get_access_resolved_depth());
+
+    return true;
 }
 
 // ─── Scene Tree Search ──────────────────────────────────────────────────────
