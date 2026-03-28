@@ -260,7 +260,7 @@ public:
      * 3. Based on current_tier, call the appropriate render path
      * 4. Dispatch composite pass to blend irradiance with scene color
      *
-     * @param[in] p_effect_callback_type should be EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
+    * @param[in] p_effect_callback_type should be EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
      * @param[in] p_render_data provides access to scene buffers and camera data
      *
      * @note called on the render thread — must not access scene tree directly

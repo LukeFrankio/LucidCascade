@@ -316,10 +316,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID)
     // estimate surface albedo from scene color
     float3 albedo = estimate_albedo(scene);
 
-    // compute indirect lighting contribution
-    // indirect = albedo × irradiance × gi_intensity
+    // compute indirect lighting contribution.
+    // irradiance is incident energy (E). for a Lambertian surface the
+    // reflected outgoing radiance is (albedo / π) × E, not albedo × E.
+    // missing the 1/π factor makes bounce light look too hot and cloud-like.
     float gi_intensity = frame.gi_intensity;
-    float3 indirect = albedo * irradiance * gi_intensity;
+    float3 indirect = (albedo * irradiance * gi_intensity) / PI;
 
     // additive blend: scene already has direct lighting, we add indirect
     float3 final_color = scene + indirect;

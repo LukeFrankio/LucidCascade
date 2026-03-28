@@ -285,23 +285,42 @@ void main(uint3 dispatch_id : SV_DispatchThreadID)
             float linear_min = linearize_depth(depth_minmax.y, frame.near_plane); // max raw = min linear (reverse-Z)
             float linear_max = linearize_depth(depth_minmax.x, frame.near_plane); // min raw = max linear (reverse-Z)
 
-            // check for intersection: ray distance within depth range
-            float thickness = max(step_size_for_mip(mip, base_step) * 0.25, frame.depth_bias * 2.0);
+            // check for intersection: ray distance within the coarse mip's depth range.
+            // this is only a broad-phase test — we still need a full-resolution
+            // depth confirmation before treating it as a real surface hit.
+            float step = step_size_for_mip(mip, base_step);
+            float thickness = max(step * 0.25, frame.depth_bias * 2.0);
             if (linear_t >= linear_min - thickness && linear_t <= linear_max + thickness)
             {
-                // HIT: sample scene color at this position
-                float4 hit_color = scene_color.SampleLevel(linear_sampler, sample_uv, 0.0);
+                int2 sample_pixel = clamp(int2(sample_uv * frame.viewport_size), int2(0), int2(frame.viewport_size) - int2(1));
+                float sample_depth = raw_depth.Load(int3(sample_pixel, 0));
 
-                // accumulate into interval
-                interval = interval.compose(RadianceInterval::opaque_hit(hit_color.rgb));
+                if (sample_depth >= EPSILON)
+                {
+                    float3 surface_world = reconstruct_world_position(sample_uv, sample_depth, frame.inv_view_projection_matrix);
+                    float surface_gap = length(surface_world - sample_world);
+                    float fine_thickness = max(step * 0.2, frame.normal_bias * 2.0);
 
-                // opaque hit — stop tracing this direction
-                if (interval.transparency < 0.01)
-                    break;
+                    if (surface_gap <= fine_thickness)
+                    {
+                        // confirmed fine hit — now sample the source radiance.
+                        float4 hit_color = scene_color.SampleLevel(linear_sampler, sample_uv, 0.0);
+
+                        interval = interval.compose(RadianceInterval::opaque_hit(hit_color.rgb));
+
+                        if (interval.transparency < 0.01)
+                            break;
+                    }
+                    else
+                    {
+                        // the coarse mip said "maybe", but the full-res depth said
+                        // "not yet". refine the march instead of accepting a floating hit.
+                        step = max(step * 0.5, frame.depth_bias);
+                    }
+                }
             }
 
             // advance step
-            float step = step_size_for_mip(mip, base_step);
             t += step;
             step_count++;
         }

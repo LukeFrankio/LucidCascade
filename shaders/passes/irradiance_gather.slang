@@ -176,6 +176,70 @@ float3 integrate_probe(int2 probe_id, float3 normal, int angular_res)
     return irradiance;
 }
 
+/// compute a depth-consistency weight for one neighboring probe.
+///
+/// pure bilinear probe interpolation bleeds indirect light across depth
+/// discontinuities, which shows up as a soft "cloud" around block silhouettes.
+/// because SSRC probes live in screen space, we can sample the depth buffer at
+/// the probe's screen location and reject probes that belong to a different
+/// surface layer than the current pixel.
+///
+/// ✨ PURE FUNCTION ✨
+///
+/// @param[in] probe_id spatial probe coordinates in cascade 0
+/// @param[in] spatial_res cascade 0 probe grid dimensions
+/// @param[in] viewport_size full viewport dimensions
+/// @param[in] pixel_linear_depth linear depth of the current shaded pixel
+/// @return bilateral depth weight in [0, 1]
+float probe_surface_weight(
+    int2 probe_id,
+    int2 spatial_res,
+    int2 viewport_size,
+    float3 pixel_world,
+    float pixel_linear_depth,
+    float3 pixel_normal,
+    float2 probe_pos)
+{
+    float2 probe_uv = (float2(probe_id) + 0.5) / float2(spatial_res);
+    int2 probe_pixel = clamp(int2(probe_uv * float2(viewport_size)), int2(0), viewport_size - int2(1));
+
+    float probe_depth = depth_buffer.Load(int3(probe_pixel, 0)).x;
+    if (probe_depth < 1e-6)
+        return 0.0;
+
+    float probe_linear_depth = linearize_depth(probe_depth, frame.near_plane);
+    float3 probe_world = reconstruct_world_position(probe_uv, probe_depth, frame.inv_view_projection_matrix);
+    float depth_diff = abs(probe_linear_depth - pixel_linear_depth);
+
+    float3 world_delta = probe_world - pixel_world;
+    float plane_delta = abs(dot(world_delta, pixel_normal));
+    float tangent_dist = length(world_delta - pixel_normal * dot(world_delta, pixel_normal));
+
+    // make the filter looser at distance where one pixel covers more world space,
+    // but keep it tight near the camera to stop obvious edge halos.
+    float depth_sigma = max(pixel_linear_depth * 0.05, 0.25);
+    float depth_weight = exp(-depth_diff / depth_sigma);
+
+    float plane_sigma = max(pixel_linear_depth * 0.03, 0.10);
+    float plane_weight = exp(-plane_delta / plane_sigma);
+
+    float tangent_sigma = max(pixel_linear_depth * 0.08, 0.35);
+    float tangent_weight = exp(-tangent_dist / tangent_sigma);
+
+    float3 probe_normal = estimate_normal(probe_pixel, viewport_size);
+    if (length(probe_normal) < 0.5)
+        return 0.0;
+
+    float normal_weight = saturate(dot(pixel_normal, probe_normal));
+    normal_weight *= normal_weight;
+    normal_weight *= normal_weight;
+
+    float2 screen_delta = float2(probe_id) - probe_pos;
+    float screen_weight = exp(-dot(screen_delta, screen_delta) * 0.75);
+
+    return depth_weight * plane_weight * tangent_weight * normal_weight * screen_weight;
+}
+
 //──────────────────────────────────────────────────────────────────────────────
 // Gather Kernel
 //──────────────────────────────────────────────────────────────────────────────
@@ -207,6 +271,17 @@ void main(uint3 dispatch_id : SV_DispatchThreadID)
     if (pixel.x >= viewport_size.x || pixel.y >= viewport_size.y)
         return;
 
+    float pixel_depth = depth_buffer.Load(int3(pixel, 0)).x;
+    if (pixel_depth < 1e-6)
+    {
+        irradiance_output[pixel] = float4(0, 0, 0, 0);
+        return;
+    }
+
+    float pixel_linear_depth = linearize_depth(pixel_depth, frame.near_plane);
+    float2 pixel_uv = (float2(pixel) + 0.5) / float2(viewport_size);
+    float3 pixel_world = reconstruct_world_position(pixel_uv, pixel_depth, frame.inv_view_projection_matrix);
+
     // step 1: estimate surface normal
     float3 normal = estimate_normal(pixel, viewport_size);
 
@@ -228,26 +303,45 @@ void main(uint3 dispatch_id : SV_DispatchThreadID)
     int2 probe_bl = int2(floor(probe_pos));
     float2 frac = probe_pos - float2(probe_bl);
 
-    // step 3: integrate irradiance for 4 surrounding probes
-    float3 irr_00 = float3(0.0);
-    float3 irr_10 = float3(0.0);
-    float3 irr_01 = float3(0.0);
-    float3 irr_11 = float3(0.0);
+    // step 3/4: gather from a 3x3 neighborhood, but weight probes by whether
+    // they appear to live on the same actual surface sheet in world space.
+    int2 probe_center = clamp(int2(floor(probe_pos + 0.5)), int2(0), spatial_res - int2(1));
 
-    int2 p00 = clamp(probe_bl + int2(0, 0), int2(0), spatial_res - int2(1));
-    int2 p10 = clamp(probe_bl + int2(1, 0), int2(0), spatial_res - int2(1));
-    int2 p01 = clamp(probe_bl + int2(0, 1), int2(0), spatial_res - int2(1));
-    int2 p11 = clamp(probe_bl + int2(1, 1), int2(0), spatial_res - int2(1));
+    float3 irradiance = float3(0.0);
+    float weight_sum = 0.0;
 
-    irr_00 = integrate_probe(p00, normal, angular_res);
-    irr_10 = integrate_probe(p10, normal, angular_res);
-    irr_01 = integrate_probe(p01, normal, angular_res);
-    irr_11 = integrate_probe(p11, normal, angular_res);
+    [unroll]
+    for (int oy = -1; oy <= 1; oy++)
+    {
+        [unroll]
+        for (int ox = -1; ox <= 1; ox++)
+        {
+            int2 candidate = clamp(probe_center + int2(ox, oy), int2(0), spatial_res - int2(1));
+            float weight = probe_surface_weight(
+                candidate,
+                spatial_res,
+                viewport_size,
+                pixel_world,
+                pixel_linear_depth,
+                normal,
+                probe_pos);
 
-    // step 4: bilinear interpolation
-    float3 irr_x0 = lerp(irr_00, irr_10, frac.x);
-    float3 irr_x1 = lerp(irr_01, irr_11, frac.x);
-    float3 irradiance = lerp(irr_x0, irr_x1, frac.y);
+            if (weight < 1e-5)
+                continue;
+
+            irradiance += integrate_probe(candidate, normal, angular_res) * weight;
+            weight_sum += weight;
+        }
+    }
+
+    if (weight_sum > 1e-5)
+    {
+        irradiance /= weight_sum;
+    }
+    else
+    {
+        irradiance = integrate_probe(probe_center, normal, angular_res);
+    }
 
     // step 5: output (rgb = irradiance, a = 1.0 for valid pixels)
     irradiance_output[pixel] = float4(irradiance, 1.0);
